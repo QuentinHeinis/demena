@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
-import type { Apartment } from '~/types'
+import { computed, reactive, ref, watch } from 'vue'
+import { ScanSearch } from '@lucide/vue'
+import type { Apartment, ListingParseResult } from '~/types'
 import { APARTMENT_KINDS, APARTMENT_STATUSES } from '~/utils/constants'
 import UiModal from '~/components/ui/Modal.vue'
 import UiInput from '~/components/ui/Input.vue'
@@ -13,7 +14,12 @@ const props = defineProps<{ open: boolean, apartment?: Apartment | null }>()
 const emit = defineEmits<{ close: [] }>()
 
 const apartments = useApartments()
+const supabase = useSupabase()
 const saving = ref(false)
+const parsing = ref(false)
+const parseError = ref('')
+const parsed = ref<ListingParseResult | null>(null)
+const listingText = ref('')
 
 function toLocalInput(value: string | null) {
   if (!value) return ''
@@ -36,6 +42,9 @@ const ratingOptions = [0, 1, 2, 3, 4, 5].map((value) => ({ value: String(value),
 
 watch(() => props.open, (open) => {
   if (!open) return
+  parseError.value = ''
+  parsed.value = null
+  listingText.value = ''
   Object.assign(form, defaults(), props.apartment ? {
     title: props.apartment.title,
     address: props.apartment.address,
@@ -59,6 +68,100 @@ watch(() => props.open, (open) => {
     notes: props.apartment.notes
   } : {})
 })
+
+const parsedLabels: Record<string, string> = {
+  title: 'Titre',
+  address: 'Adresse',
+  postal_code: 'Code postal',
+  city: 'Ville',
+  surface: 'Surface',
+  rooms: 'Pièces',
+  price: 'Prix',
+  charges: 'Charges',
+  deposit: 'Caution',
+  kind: 'Type',
+  contact_name: 'Contact',
+  contact_phone: 'Téléphone',
+  contact_email: 'Email'
+}
+
+const parsedEntries = computed(() => {
+  if (!parsed.value) return []
+  const values = parsed.value as unknown as Record<string, unknown>
+  return Object.entries(parsedLabels)
+    .map(([key, label]) => ({ label, value: values[key] }))
+    .filter((item) => item.value !== '' && item.value !== null && item.value !== undefined)
+})
+
+async function analyzeListing() {
+  const text = listingText.value.trim()
+  if (!text) {
+    parseError.value = 'Collez le texte de l’annonce pour l’analyser.'
+    return
+  }
+
+  parsing.value = true
+  parseError.value = ''
+  parsed.value = null
+
+  const { data } = await supabase.auth.getSession()
+  const token = data.session?.access_token
+  if (!token) {
+    parsing.value = false
+    parseError.value = 'Connectez-vous pour analyser une annonce.'
+    return
+  }
+
+  try {
+    parsed.value = await $fetch<ListingParseResult>('/api/parse-listing', {
+      method: 'POST',
+      body: { text },
+      headers: { Authorization: `Bearer ${token}` }
+    })
+  } catch (error) {
+    const detail = (error as { data?: { statusMessage?: string }, message?: string })?.data?.statusMessage
+      ?? (error instanceof Error ? error.message : 'Analyse impossible.')
+    parseError.value = detail
+  } finally {
+    parsing.value = false
+  }
+}
+
+function clearParsed() {
+  parsed.value = null
+}
+
+function applyParsed() {
+  if (!parsed.value) return
+
+  const mapping: Record<string, keyof typeof form> = {
+    title: 'title',
+    address: 'address',
+    postal_code: 'postal_code',
+    city: 'city',
+    surface: 'surface',
+    rooms: 'rooms',
+    price: 'price',
+    charges: 'charges',
+    deposit: 'deposit',
+    kind: 'kind',
+    contact_name: 'contact_name',
+    contact_phone: 'contact_phone',
+    contact_email: 'contact_email'
+  }
+
+  const values = parsed.value as unknown as Record<string, unknown>
+  for (const [source, target] of Object.entries(mapping)) {
+    const value = values[source]
+    if (value === '' || value === null || value === undefined) continue
+    form[target] = String(value)
+  }
+
+  if (parsed.value.description) {
+    form.notes = form.notes ? `${form.notes}\n${parsed.value.description}`.trim() : parsed.value.description
+  }
+  parsed.value = null
+}
 
 async function submit() {
   if (!form.title.trim()) return
@@ -130,6 +233,38 @@ async function submit() {
       <div class="grid gap-4 sm:grid-cols-2">
         <UiInput v-model="form.visit_date" label="Date de visite" type="datetime-local" />
         <UiInput v-model="form.listing_url" label="Lien de l’annonce" type="url" placeholder="Lien vers l’annonce" />
+      </div>
+
+      <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+        <p class="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">Collez le texte de l’annonce pour extraire les informations.</p>
+        <UiTextarea v-model="listingText" label="Texte de l’annonce" :rows="5" placeholder="Titre, prix, surface, ville, description…" />
+        <UiButton type="button" variant="secondary" size="sm" block class="mt-2" :loading="parsing" @click="analyzeListing">
+          <ScanSearch class="size-4" />Analyser le texte (sans IA)
+        </UiButton>
+      </div>
+
+      <div v-if="parseError" class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+        {{ parseError }}
+      </div>
+
+      <div v-if="parsed" class="rounded-xl border border-brand-200 bg-brand-50/70 p-3 dark:border-brand-500/30 dark:bg-brand-500/10">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-sm font-bold text-slate-900 dark:text-white">Informations détectées</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Vérifiez les valeurs avant d’enregistrer.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <UiButton type="button" size="sm" @click="applyParsed">Appliquer</UiButton>
+            <UiButton type="button" variant="ghost" size="sm" @click="clearParsed">Ignorer</UiButton>
+          </div>
+        </div>
+        <div class="grid gap-2 sm:grid-cols-2">
+          <div v-for="entry in parsedEntries" :key="entry.label" class="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs dark:bg-slate-900">
+            <span class="font-medium text-slate-500 dark:text-slate-400">{{ entry.label }}</span>
+            <span class="max-w-[65%] truncate font-semibold text-slate-800 dark:text-slate-100">{{ entry.value }}</span>
+          </div>
+        </div>
+        <p v-if="parsed.warnings.length" class="mt-2 text-xs text-amber-700 dark:text-amber-300">{{ parsed.warnings.join(' ') }}</p>
       </div>
 
       <div class="grid gap-4 sm:grid-cols-3">

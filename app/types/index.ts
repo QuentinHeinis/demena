@@ -168,6 +168,25 @@ export interface CalendarCustomEvent {
   updated_at: string
 }
 
+export interface ListingParseResult {
+  title: string
+  address: string
+  postal_code: string
+  city: string
+  surface: number | null
+  rooms: number | null
+  price: number | null
+  charges: number | null
+  deposit: number | null
+  kind: string
+  contact_name: string
+  contact_phone: string
+  contact_email: string
+  description: string
+  confidence: Record<string, number>
+  warnings: string[]
+}
+
 export interface Toast {
   id: number
   message: string
